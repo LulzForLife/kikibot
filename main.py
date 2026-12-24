@@ -68,11 +68,9 @@ MMVLVA = {
     chess.PAWN: 100
 }
 
-ln: Callable[..., float] = lambda n: log(n) if n > 0 else 0.0
-
 LMR: list[list[int]] = [
     [
-        int((ln(depth) * ln(move_index)) // 2)
+        int((log(depth + 1) * log(move_index + 1)) / 2)
         for move_index in range(218)
     ]
     for depth in range(MAX_PLY)
@@ -473,6 +471,13 @@ def search(b: chess.Board, alpha: float, beta: float, depth: int, ply: int, is_p
         if alpha >= beta:
             return mating_value
 
+    in_check = b in chess.CHECK
+    
+    if b in chess.DRAW:
+        return 0.0
+    elif in_check and b in chess.CHECKMATE:
+        return -INF + ply
+
     b_fen = b.fen()
     entry = tt.get(b_fen)
     if entry is not None:
@@ -499,13 +504,6 @@ def search(b: chess.Board, alpha: float, beta: float, depth: int, ply: int, is_p
             store_tt(b, b_fen, syzygy_score, int(INF), EXACT, None)
             return syzygy_score
 
-    in_check = b in chess.CHECK
-
-    if b in chess.DRAW:
-        return 0.0
-    elif in_check and b in chess.CHECKMATE:
-        return -INF + ply
-
     if depth <= 0:
         return quiesce(b, alpha, beta, ply, previous_move)
 
@@ -516,7 +514,14 @@ def search(b: chess.Board, alpha: float, beta: float, depth: int, ply: int, is_p
         max(abs(beta), abs(alpha)) < TABLEBASE_INF_THRESHHOLD
     )
 
-    if depth <= 4 and is_pruning:
+    only_pawns = not (
+        b[(b.turn, chess.QUEEN)] or
+        b[(b.turn, chess.ROOK)] or
+        b[(b.turn, chess.BISHOP)] or
+        b[(b.turn, chess.KNIGHT)]
+    )
+
+    if depth <= 4 and is_pruning and not only_pawns:
         static_eval = nnue.nnue_evaluate_fen(b_fen)
 
         margin = depth * 80
@@ -535,13 +540,6 @@ def search(b: chess.Board, alpha: float, beta: float, depth: int, ply: int, is_p
 
             if v + margin <= alpha:
                 return v
-
-    only_pawns = not (
-        b[(b.turn, chess.QUEEN)] or
-        b[(b.turn, chess.ROOK)] or
-        b[(b.turn, chess.BISHOP)] or
-        b[(b.turn, chess.KNIGHT)]
-    )
 
     if depth >= 3 and is_pruning and not is_null and not only_pawns:
         if static_eval is None:
@@ -577,7 +575,7 @@ def search(b: chess.Board, alpha: float, beta: float, depth: int, ply: int, is_p
 
     original_alpha = alpha
 
-    if futility_pruning:
+    if futility_pruning and static_eval is not None:
         best_score = static_eval
     else:
         best_score = -INF
@@ -589,18 +587,20 @@ def search(b: chess.Board, alpha: float, beta: float, depth: int, ply: int, is_p
             if is_quiet:
                 continue
 
-        if depth < MAX_PLY:
+        b.apply(move)
+
+        if depth >= 3 and n >= 2 and depth < MAX_PLY and is_quiet and not in_check and not (b in chess.CHECK):
             depth_reduction = LMR[depth][n]
         else:
             depth_reduction = 0
 
-        b.apply(move)
         if n == 0:
-            score = -search(b, -beta, -alpha, depth - 1, ply + 1, True, False, move)
+            score = -search(b, -beta, -alpha, depth - 1, ply + 1, is_pv, False, move)
         else:
             score = -search(b, -alpha - 1, -alpha, depth - 1 - depth_reduction, ply + 1, False, False, move)
             if score > alpha:
-                score = -search(b, -beta, -alpha, depth - 1, ply + 1, True, False, move)
+                score = -search(b, -beta, -alpha, depth - 1, ply + 1, is_pv, False, move)
+
         b.undo()
 
         if score > best_score:
