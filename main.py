@@ -28,6 +28,7 @@ INPUT_MODE: InputModeOption = "UCI"
 PRINT_MODE: PrintModeOption = "DEPTH"
 
 TIME_LIMIT = 10.0
+SOFT_TIME_LIMIT = 7.0
 MAX_DEPTH = 63
 
 INF = 100000.0
@@ -42,6 +43,7 @@ LOWER = 2
 
 nodes = 0
 END = 0.0
+SOFT_END = 0.0
 
 tt: dict[str, TTEntry] = {}
 killer0: list[chess.Move | None] = [None for _ in range(MAX_PLY)]
@@ -639,8 +641,8 @@ def search(b: chess.Board, alpha: float, beta: float, depth: int, ply: int, is_p
 
     return best_score
 
-def get_best_move(board: chess.Board, time_limit: float | None = None, max_depth: int | None = None, *, print_mode: PrintModeOption | None = None) -> tuple[chess.Move, float]:
-    global nodes, history_white, history_black, END
+def get_best_move(board: chess.Board, time_limit: float | None = None, max_depth: int | None = None, *, print_mode: PrintModeOption | None = None, soft_time_limit: float | None = None) -> tuple[chess.Move, float]:
+    global nodes, history_white, history_black, END, SOFT_END
     nodes = 0
 
     if time_limit is None:
@@ -652,11 +654,16 @@ def get_best_move(board: chess.Board, time_limit: float | None = None, max_depth
     if print_mode is None:
         print_mode = PRINT_MODE
 
+    if soft_time_limit is None:
+        soft_time_limit = SOFT_TIME_LIMIT
+
     start = perf_counter()
     if not PONDER:
         END = start + time_limit
+        SOFT_END = start + soft_time_limit
     else:
         END = start + 86400
+        SOFT_END = start + 86400
 
     if USE_OPENING:
         opening_move = get_best_opening_move(board)
@@ -737,6 +744,9 @@ def get_best_move(board: chess.Board, time_limit: float | None = None, max_depth
                 if best_move is not None:
                     pv = get_pv(board, best_move)
                     print(f"info depth {depth} score {score_str} nodes {nodes} nps {nps} time {elapsed_ms} pv {pv}", flush=True)
+
+            if perf_counter() > SOFT_END:
+                raise TimeoutError
 
     except TimeoutError:
         pass

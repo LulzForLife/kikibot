@@ -6,6 +6,7 @@ import time
 import threading
 
 TIME_LIMIT = main.TIME_LIMIT
+SOFT_TIME_LIMIT = main.SOFT_TIME_LIMIT
 MOVE_OVERHEAD = 0
 
 class DualOutputStream:
@@ -87,7 +88,7 @@ def parse_position(board: chess.Board, tokens: list[str]) -> chess.Board:
                 continue
     return board
 
-def get_time(tokens, board) -> tuple[float, int]:
+def get_time(tokens, board) -> tuple[float, float, int]:
     wtime = btime = winc = binc = movestogo = movetime = depth = None
     infinite = False
 
@@ -105,10 +106,12 @@ def get_time(tokens, board) -> tuple[float, int]:
         except StopIteration:
             break
 
+    hard_time_limit = 0.0
+    soft_time_limit = 0.0
     if movetime is not None:
-        time_limit = movetime / 1000.0
+        hard_time_limit = soft_time_limit = movetime / 1000.0
     elif infinite:
-        time_limit = 86400
+        hard_time_limit = soft_time_limit = 86400
     else:
         my_time = wtime if board.turn == chess.WHITE else btime
         my_inc = winc if board.turn == chess.WHITE else binc
@@ -118,31 +121,34 @@ def get_time(tokens, board) -> tuple[float, int]:
             my_inc_sec = (my_inc / 1000.0) if my_inc is not None else 0.0
 
             if movestogo is not None:
-                time_limit = (my_time_sec / max(1, movestogo)) + my_inc_sec
+                hard_time_limit = soft_time_limit = (my_time_sec / max(1, movestogo)) + my_inc_sec
             else:
+                hard_time_limit = (my_time_sec / 20.0) + (my_inc_sec * 0.8)
+                soft_time_limit = (my_time_sec / 35.0) + (my_inc_sec * 0.5)
 
-                time_limit = (my_time_sec / 35.0) + my_inc_sec
-
-            time_limit = max(0.02, min(time_limit, my_time_sec * 0.85))
+            hard_time_limit = min(hard_time_limit, my_time_sec * 0.50)
+            soft_time_limit = min(soft_time_limit, my_time_sec * 0.25)
         else:
-            time_limit = None
+            hard_time_limit = soft_time_limit = None
 
     if depth is not None:
         max_depth = depth
-        if time_limit is None:
-            time_limit = 86400
+        if hard_time_limit is None or soft_time_limit is None:
+            hard_time_limit = soft_time_limit = 86400
     else:
         max_depth = 100
-        if time_limit is None:
-            time_limit = 3.0
+        if hard_time_limit is None or soft_time_limit is None:
+            hard_time_limit = soft_time_limit = 3.0
 
-    return time_limit, max_depth
+    return hard_time_limit, soft_time_limit, max_depth
 
 def parse_go(board: chess.Board, tokens: list[str], is_ponder: bool = False) -> None:
-    def run_and_print(board: chess.Board, time_limit: float, max_depth: int) -> None:
-        best_move, _ = main.get_best_move(board, time_limit, max_depth)
+    def run_and_print(board: chess.Board, hard_time_limit: float, soft_time_limit: float, max_depth: int) -> None:
+        best_move, _ = main.get_best_move(board, hard_time_limit, max_depth, soft_time_limit=soft_time_limit)
         if best_move is None:
             best_move, _ = main.get_best_move(board, 86400, 1)
+        if best_move is None:
+            best_move = main.utils.random_legal_move(board)
         if best_move is None:
             raise ValueError
         try:
@@ -156,17 +162,18 @@ def parse_go(board: chess.Board, tokens: list[str], is_ponder: bool = False) -> 
             print(f"bestmove {best_move.uci()} ponder {ponder_move}", flush=True)
         except IndexError:
             print(f"bestmove {best_move.uci()}")
-    global TIME_LIMIT
+    global TIME_LIMIT, SOFT_TIME_LIMIT
 
-    time_limit, max_depth = get_time(tokens, board)
-    TIME_LIMIT = time_limit
+    hard_time_limit, soft_time_limit, max_depth = get_time(tokens, board)
+    TIME_LIMIT = hard_time_limit
+    SOFT_TIME_LIMIT = soft_time_limit
 
     main.PONDER = is_ponder
 
     b = board.copy()
     thread = threading.Thread(
         target=run_and_print,
-        args=(b, TIME_LIMIT - (MOVE_OVERHEAD / 1000), max_depth),
+        args=(b, TIME_LIMIT - (MOVE_OVERHEAD / 1000), SOFT_TIME_LIMIT - (MOVE_OVERHEAD / 10000), max_depth),
         daemon=True
     )
     thread.start()
@@ -246,8 +253,10 @@ def uci_loop() -> None:
             parse_setoption(parts[1:])
         elif cmd == "ponderhit":
             main.END = time.perf_counter() + TIME_LIMIT
+            main.SOFT_END = time.perf_counter() + SOFT_TIME_LIMIT
         elif cmd == "stop":
             main.END = 0.0
+            main.SOFT_END = 0.0
         elif cmd == "go":
             if len(parts) >= 2 and parts[1] == "ponder":
                 parse_go(board, parts[2:], True)
